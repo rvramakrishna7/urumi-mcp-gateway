@@ -2,7 +2,7 @@
 
 This document records the approved architecture decisions for the team MCP gateway. It is the source of truth for design. If a decision is not written here, it has not been made.
 
-Status: decisions 1 to 39 approved; 39 (the cached tool names for the servers screen, Step 13f) is implemented, deployed and checked; 38 (the audit API, Step 12) is implemented and checked. Decisions 24 to 34 are implemented and checked (8a to 8f); the review, merge and the final check of 8f remain. Step 13 (the dashboard, branch `feature/dashboard`, merge pending): 13a scaffold and login page, 13b nginx pod behind the Ingress, 13c login, logout, accept-invite and route guards, 13d API keys screen, 13e audit log screen, 13f servers screen with the tool names (decision 39), 13g users screen are each implemented and tested; the merge into `main` is pending. Decisions 16 to 23 (the woo-mcp server, Step 7) were checked on the local cluster. Two decisions are still open and are listed at the end.
+Status: decisions 1 to 46 are approved and implemented. The gateway (Step 8), the audit API (Step 12), the dashboard (Step 13, merged into `main`), the chat agent (Step 14), the two further upstreams fx-mcp and fetch-mcp (decisions 41 and 42), the member tool restrictions (decision 43), the SSRF allowlist (decision 44) and the drain delay (decision 46) are deployed on the VPS with the same charts as the local cluster. Decisions 1 to 39 keep their original step notes below. No decision is open.
 
 ## Overview
 
@@ -25,7 +25,7 @@ A WooCommerce store runs on Kubernetes. A gateway sits in front of several MCP s
             |                                              | MCP, Streamable HTTP
  namespace: mcp-servers                                    |
  +----------+----------------------------------+           |
- | woo-mcp     mcp-server-2     mcp-server-3   |<----------+
+ | woo-mcp     fx-mcp           fetch-mcp      |<----------+
  |      internal only, no Ingress              |
  +---------------------------------------------+
 ```
@@ -37,7 +37,7 @@ A WooCommerce store runs on Kubernetes. A gateway sits in front of several MCP s
 | wordpress | store | Storefront and WooCommerce admin | Yes, through Ingress |
 | mariadb | store | Store database | No |
 | woo-mcp | mcp-servers | MCP server written in this repo; exposes products and orders | No |
-| mcp-server-2, mcp-server-3 | mcp-servers | Two further upstream MCP servers (not yet chosen) | No |
+| fx-mcp, fetch-mcp | mcp-servers | Currency rates (decision 41) and a URL fetch server with a gate on every fetch (decision 42) | No |
 | gateway backend | gateway | Dashboard API, public MCP endpoint, MCP client to every upstream, chat agent | Yes, through Ingress |
 | dashboard | gateway | React user interface | Yes, through Ingress |
 | postgres | gateway | Users, hashed API keys, upstream server records, audit log | No |
@@ -242,7 +242,7 @@ Decisions 16 to 23 describe the MCP server in `services/woo-mcp`, its image and 
 
 ### 16. MCP SDK v2 with stateless Streamable HTTP
 
-woo-mcp uses the v2 line of the TypeScript SDK (`@modelcontextprotocol/server` 2.3.1, with `@modelcontextprotocol/node` 2.1.1 and `@modelcontextprotocol/express` 2.0.2), TypeScript 7.0.2, Express 5.3.0 and zod 4.6.5. It speaks Streamable HTTP on `POST /mcp` and keeps no session: every request builds a new `McpServer` and a new transport (`sessionIdGenerator: undefined`), and `GET /mcp` answers 405. The tools capability is declared with `listChanged: false`.
+woo-mcp uses the v2 line of the TypeScript SDK (`@modelcontextprotocol/server` 2.3.1, with `@modelcontextprotocol/node` 2.1.1 and `@modelcontextprotocol/express` 2.0.2), TypeScript 7.0.2, Express 5.3.0 and zod 4.6.7. It speaks Streamable HTTP on `POST /mcp` and keeps no session: every request builds a new `McpServer` and a new transport (`sessionIdGenerator: undefined`), and `GET /mcp` answers 405. The tools capability is declared with `listChanged: false`.
 
 - Why: the tool list is static and no tool keeps state between calls, so there is nothing for a session to hold. Any replica can answer any request, and the gateway does not have to keep a session per upstream. `tools/list` works without `initialize` (covered by a test).
 - Order on `/mcp`: the Host header check, then the bearer token, and only then the body is read (limit 100 kB). `/healthz` and `/readyz` come before all of them, because the kubelet probes the pod IP and sends no credential.
@@ -311,7 +311,7 @@ There are five tools. Their names carry no prefix, because the gateway adds the 
 - The Service is ClusterIP and the chart has no Ingress. The Host names that woo-mcp accepts are built from the release namespace (`woo-mcp`, `woo-mcp.<namespace>`, `.svc` and `.svc.cluster.local`) plus `localhost` and `127.0.0.1` for port-forwards. `WOO_PUBLIC_URL` and `STORE_TIMEZONE` come from the values files.
 - Verified: after the install, the digests of the copied key and secret matched the store Secret, and the copy held exactly two keys. A second `helm upgrade` left the token digest, the digest and resourceVersion of the copied Secret, the deployment generation and the pod (restarts 0) identical. `helm test` passed with nine checks that print only names, counts and PASS or FAIL.
 - Tradeoff: like decision 10, the rendered Secrets are stored base64 encoded in the Helm release metadata.
-- `values-prod.yaml` is linted only. It sets a registry image and an `imagePullSecret`, which must be created by hand before the install.
+- `values-prod.yaml` is deployed on the VPS. It uses the image built on the VPS and imported into k3s (`pullPolicy: Never`); there is no registry and no `imagePullSecret`.
 
 ### 23. Probes do not depend on the store, and the server shuts down cleanly
 
@@ -434,7 +434,7 @@ One endpoint, `/mcp`, built with `createMcpHandler(factory)` of the SDK in its *
 - What was built (8e). `src/mcp/router.ts` mounts `/mcp` with this order: the Host check, the API key (`authenticate`, a database lookup on every request), the identity handed to the SDK, and only then the body (`express.json`, 100 KB limit, the same limit in the SDK adapter). The Host check, the key check and the body limit apply to `/mcp` only. The identity goes to the handler as `AuthInfo` with `clientId` and `extra.{userId,email}`; the API key itself is **not** put into `AuthInfo` (`token` is empty). A missing identity makes the factory throw, so a request never runs as nobody. `GET` and `DELETE` on `/mcp` answer 405 (stateless: no session, no stream) and still need a key. All other paths, including the OAuth discovery paths, answer 404.
 - Dependencies added: `@modelcontextprotocol/server` 2.3.1 (`createMcpHandler`, `Server`) and `@modelcontextprotocol/node` 2.1.1 (`toNodeHandler`, because the handler is web-standard `fetch(Request)` and Express needs the adapter; its `hostHeaderValidation` is used for the Host check). `@modelcontextprotocol/express` is not needed. Same pins as woo-mcp. `npm audit`: 0 vulnerabilities.
 - The Host names come from `ALLOWED_HOSTS` (required; an empty list stops the start) and the chart sets it to `ingress.host`. The health routes and the admin API ignore it: the kubelet probes the pod IP.
-- The Ingress (`charts/gateway/templates/gateway-ingress.yaml`) routes three prefixes of the host `ingress.host` (`gateway.urumi.test` locally): `/mcp`, `/healthz` and `/api/admin`. `/readyz` is not routed (decision 34); the kubelet probes the pod directly. Nothing else is routed; Traefik answers 404 for any other path or host. The admin API is therefore public behind its API key and its admin role; it has no Host check.
+- The Ingress (`charts/gateway/templates/gateway-ingress.yaml`) routes seven prefixes of the host `ingress.host` (`gateway.urumi.test` locally) to the gateway: `/mcp`, `/healthz`, `/api/admin`, `/api/auth`, `/api/me`, `/api/audit` and `/api/chat`; `/` goes to the dashboard. When this decision was written only the first three existed. `/readyz` is not routed (decision 34); the kubelet probes the pod directly. Any other host gets 404 from Traefik. The admin API is therefore public behind its API key and its admin role; it has no Host check.
 - Verified in the spike with a throwaway server (not in the repository): a low-level `Server` with a dynamic, per-user `tools/list` works in stateless mode on both the `createMcpHandler` endpoint and the per-request transport of woo-mcp. User A (admin) listed 3 tools and user B (member) listed 2, through curl and through a real Claude Code.
 
 ### 33. What the spike found about MCP clients (verified, 8a, and again against the real endpoint in 8e)
@@ -636,7 +636,7 @@ Step 15 needs two more upstream servers (the brief asks for at least three). Can
 ### 46. Drain delay before the gateway pod stops (chart `gateway.preStopSleepSeconds`, 18 Oct 2026)
 
 - **Problem.** The gateway runs with one replica and `RollingUpdate` (`maxUnavailable` 25% rounds down to 0, `maxSurge` 25% rounds up to 1), so a rollout never has zero Ready pods. Requests still failed while the old pod stopped: the kubelet sends SIGTERM while Traefik still has the old endpoint for a moment, so a new connection is refused (HTTP 502) or hangs (curl code 000 at its 2 s limit). The cause of the 000 was not measured.
-- **What.** `gateway.preStopSleepSeconds` in `charts/gateway/values.yaml` (default 5) becomes a native `lifecycle.preStop.sleep.seconds` on the gateway container only. It needs Kubernetes 1.30 or newer (the local k3s is v1.35.5; the version of a fresh VPS install is not recorded in this repo). `terminationGracePeriodSeconds` is now `preStopSleepSeconds + 25`, so the default stays 30 s and covers the sleep plus the 10 s shutdown timer of the app (`src/index.ts`). The value 0 removes the hook and leaves 25 s.
+- **What.** `gateway.preStopSleepSeconds` in `charts/gateway/values.yaml` (default 5) becomes a native `lifecycle.preStop.sleep.seconds` on the gateway container only. It needs Kubernetes 1.30 or newer (the local k3s is v1.35.5, and the VPS runs k3s v1.35.5+k3s1, see the README). `terminationGracePeriodSeconds` is now `preStopSleepSeconds + 25`, so the default stays 30 s and covers the sleep plus the 10 s shutdown timer of the app (`src/index.ts`). The value 0 removes the hook and leaves 25 s.
 - **Evidence (18 Oct 2026, local k3d, probe of `/healthz` through the Ingress about every 0.43 s, window from 2 s before the rollout to 40 s after it).**
 
   | Rollout | Terminating pod had the hook | Probes | Non-200 |
@@ -679,8 +679,8 @@ Step 15 needs two more upstream servers (the brief asks for at least three). Can
 - The startup probe still uses `/wp-login.php`. If MariaDB is down for more than five minutes (60 checks, 5 seconds apart) while the WordPress container is starting, the kubelet kills and restarts it. This follows from the probe configuration and was not tested.
 - WP-CLI runs with the PHP default `memory_limit` of 128 MB. The Job's WooCommerce install fits, but unpacking WordPress core with `wp core download` ran out of memory in a test container, so a larger plugin could fail. The limit is not raised.
 - `woocommerce_coming_soon` is set to `no` on every install and upgrade. A store that an administrator deliberately switched to private is made live again by the next `helm upgrade`.
-- The scheme is `http` in both values files. The chart has no Ingress TLS section and TLS is undecided, so `https` must come together with TLS.
-- `values-prod.yaml` is only rendered, not deployed. The domain and email are placeholders, and the volume sizes and resource numbers are untested starting points.
+- The scheme is `http` in `values-local.yaml` and `https` in `values-prod.yaml`, which also turns on the Ingress TLS section (certificate from cert-manager, Secret `store-tls`). `https` must always come together with TLS.
+- `values-prod.yaml` is deployed on the VPS (host `store.urumi-rk.duckdns.org`). The volume sizes and resource numbers are starting points, not load-tested.
 - Deviation from the brief: the brief asks for readiness and liveness checks on every workload. Every long-running workload (WordPress and MariaDB) has both, but the bootstrap Job and the `helm test` Pod are run-to-completion and have no probes. The Job is bounded by `activeDeadlineSeconds`, `backoffLimit` and resource limits, and the test Pod by `activeDeadlineSeconds`, `restartPolicy: Never` and resource limits.
 - HPOS (custom order tables) is left at the WooCommerce default. The final value is `yes`. WooCommerce enables it for a new shop on the first full request after the install, not during the CLI activation, so the bootstrap read-back shows `no` and a later check shows `yes`. WP-CLI, WC-CLI and the REST API work with either storage, so the store checks do not depend on it.
 - The first install path of the API key provisioning (random generation on an empty cluster) was only rendered with `helm lint` and `helm template`, not run. It is covered by the fresh-install test in Step 19. The upgrade, repeat and rotation paths were run.
@@ -692,10 +692,10 @@ Step 15 needs two more upstream servers (the brief asks for at least three). Can
 - A JSON request body is not covered by the OAuth 1.0a signature. The signature covers the method, the URL and the query. WooCommerce accepted the signed POST and PUT, but the body of a request is not protected against change in transit.
 - `list_orders` with a date range reads at most 500 orders (5 pages of 100) and returns an error for a larger range. Without dates there is no such limit.
 - The plain-text rule of `create_product` rejects every `<` and `>`, including harmless ones such as "size < 5 cm". The rule is not applied to `list_products` search text, which is only read.
-- `safeText` is applied to the customer-controlled fields of orders only. Product names, SKUs and permalinks are returned as stored: a product created in wp-admin by an administrator can contain markup or instructions, and the tools do not clean it. Text cleaning reduces what a field can carry; it does not stop a model from following an instruction in a tool result. That control belongs to the gateway and the agent, which are not built yet.
+- `safeText` is applied to the customer-controlled fields of orders only. Product names, SKUs and permalinks are returned as stored: a product created in wp-admin by an administrator can contain markup or instructions, and the tools do not clean it. Text cleaning reduces what a field can carry; it does not stop a model from following an instruction in a tool result. That control belongs to the gateway and the chat agent (the untrusted-data rules of decisions 28 and 29, and the confirmation of the write tools in decision 40).
 - The protection of stored product text by `kses` depends on the account lacking `unfiltered_html`. `helm test store` asserts that, but only when the test is run.
 - `helm template` and `helm lint` of `charts/mcp-servers` need `--set wooMcp.store.requireExisting=false`, because `lookup` returns nothing without a cluster. The Secret rendered that way holds a placeholder and must not be installed.
-- Like decision 10, the Secrets of `mcp-servers` are stored base64 encoded in the Helm release metadata. `values-prod.yaml` of this chart is only linted, not deployed.
+- Like decision 10, the Secrets of `mcp-servers` are stored base64 encoded in the Helm release metadata. `values-prod.yaml` of this chart is deployed on the VPS.
 
 - Gateway database, the application user is a **superuser**: the official PostgreSQL image makes `POSTGRES_USER` one, and the gateway uses it for both migrations and normal queries. Separate roles (an owner for the migrations and a limited role for the server) are a later hardening step.
 - Gateway, `/readyz` answering 503 when the database is lost was verified in unit tests only. In the cluster, a PostgreSQL restart of about 7 seconds did not turn the gateway NotReady, because a probe must fail three times in a row (5 seconds apart). The log of the PostgreSQL pod from before that restart was not kept, so the password scan of that pod covers the new pod only.
@@ -704,7 +704,7 @@ Step 15 needs two more upstream servers (the brief asks for at least three). Can
 - Gateway, `tools/list` is not audited: only `tools/call` writes a row. Listing the tools of the gateway leaves no trace in the audit log.
 - Gateway, the Secret `gateway-db` is kept on `helm uninstall` and is stored base64 encoded in the Helm release metadata (the same as decision 10). Deleting the namespace is the only full wipe.
 - Gateway, a client such as Claude Code reads the tool list once, at connect (decision 33), so it must reconnect to see a change. Cursor was not tested; only Claude Code and MCP Inspector were.
-- Gateway, `/mcp` is plain `http` locally (no TLS), so the API key travels in clear text on the local machine. A real deployment needs TLS at the Ingress (see the TLS limitation of the store chart); `values-prod.yaml` sets only a placeholder host.
+- Gateway, `/mcp` is plain `http` locally (no TLS), so the API key travels in clear text on the local machine. On the VPS, `values-prod.yaml` sets the real host and TLS at the Ingress (certificate from cert-manager, Secret `gateway-tls`).
 - Gateway, the Host check covers `/mcp` only. The admin API behind the same Ingress is protected by its API key and role, not by the Host header.
 - Gateway, a poll cycle lasts as long as its slowest upstream (up to 3 s + 5 s), so one slow upstream delays the status refresh of all others by that much. Listing and calls are not affected.
 - Gateway, tool access is by role and by name only (decision 43). A member cannot list or call the names in `security.memberRestrictedTools`; there is no per-user access.
@@ -722,7 +722,7 @@ Step 15 needs two more upstream servers (the brief asks for at least three). Can
 
 ## Credential domains
 
-Two separate kinds of credential exist and they never mix.
+The credentials below fall into two domains that never mix: the user side (API key, dashboard session) and the upstream side (all the others).
 
 | Credential | Travels between | Stored | Seen by |
 |---|---|---|---|
@@ -730,7 +730,7 @@ Two separate kinds of credential exist and they never mix.
 | Dashboard session | Browser and gateway | httpOnly cookie | Nobody; not readable by scripts |
 | Upstream credential | Gateway and one upstream MCP server | Gateway side only | Admin when entering it; never returned afterwards |
 | WooCommerce consumer key and secret | woo-mcp and WordPress; only an OAuth 1.0a signature in the `Authorization` header travels (decisions 15 and 17) | Kubernetes Secret `woo-mcp-api` in `store` (source of truth); a copy of the two values in the Secret `woo-mcp-store-api` in `mcp-servers`, refreshed by `helm upgrade`; the WordPress database holds the key hash and the secret in plaintext | woo-mcp (mounted as files), the store bootstrap Job and test Pod; anyone who can read the Secrets or the table `woocommerce_api_keys` |
-| woo-mcp bearer token | The gateway and woo-mcp, in the header `Authorization: Bearer` (decision 18) | Kubernetes Secret `woo-mcp-auth` in `mcp-servers`, mounted as a file; the gateway will hold its own copy as the upstream credential | woo-mcp, and anyone who can read the Secret; never a browser or an MCP client |
+| woo-mcp bearer token | The gateway and woo-mcp, in the header `Authorization: Bearer` (decision 18) | Kubernetes Secret `woo-mcp-auth` in `mcp-servers`, mounted as a file; the gateway holds its own copy as the upstream credential, encrypted at rest (decision 30) | woo-mcp, and anyone who can read the Secret; never a browser or an MCP client |
 | Gateway database password | The gateway pods and PostgreSQL (decision 25) | Kubernetes Secret `gateway-db` in `gateway`, mounted as a file; random on first install and kept | The gateway and PostgreSQL pods, and anyone who can read the Secret; never in an environment variable, a manifest or a log |
 
 The gateway never forwards a user's API key to an upstream, and never returns an upstream credential to a browser or an MCP client.
@@ -755,7 +755,7 @@ Tool listing does not ask any upstream. It reads the cached list (`upstream_tool
 
 | Decision | Decide before |
 |---|---|
-| Which two additional MCP servers to connect | Step 15 |
+| Which two additional MCP servers to connect | Decided: fx-mcp and fetch-mcp (decisions 41 and 42) |
 | LLM provider for the chat agent | Decided: Groq (decision 40) |
 
 ## Build order

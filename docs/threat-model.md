@@ -38,7 +38,7 @@ This note reasons about what can go wrong in the system and what already stops i
 **Controls.**
 - The credential stays in the gateway: encrypted at rest, never returned by the API, never sent to a browser or an MCP client (decision 30, credential domains table at architecture.md:723).
 - A member reaches the upstream only through the exposed tools. Members do not list or call the names in `security.memberRestrictedTools` (default `woo__create_product` and `woo__update_order_status`), checked before any credential is read (decision 43).
-- woo-mcp, fx-mcp and fetch-mcp accept connections only from the gateway pod, so a member has no network path to an upstream (`docs/network-policy.md:31`, policy `allow-from-gateway`; decision 7).
+- woo-mcp, fx-mcp and fetch-mcp accept connections only from the gateway pod, so a member has no network path to an upstream (`docs/network-policy.md:33`, policy `allow-from-gateway`; decision 7).
 - The woo-mcp tools return no customer email, phone, address or note, and the fields a customer controls are cleaned and shortened (README, woo-mcp section; decision 19).
 - The woo-mcp account is `shop_manager`, not the administrator. It cannot manage options, install plugins or create users (architecture.md:230).
 - Revocation is in one place: an admin disables the server or replaces its credential through the admin API, and every member is cut off at once (decision 28; README, gateway step 4).
@@ -109,14 +109,14 @@ This note reasons about what can go wrong in the system and what already stops i
 | Threat | Control | Residual | Evidence |
 |---|---|---|---|
 | SSRF and cloud metadata | Allowlist of `host:port` (decision 44); NetworkPolicy on the gateway and MCP pods; IMDSv2 required, hop limit 1, no IAM role | The allowlist is checked at registration, not at connect time; no DNS pinning (decision 44) | VPS drill, 18 Oct 2026: gateway, woo-mcp, fx-mcp and fetch-mcp pods got ECONNREFUSED at once to the metadata address; the WordPress pod (no policy) got HTTP 401 on an IMDSv1 GET and a timeout on the IMDSv2 token PUT |
-| Store namespace gaps | None beyond the Ingress; the storefront is public by design | No NetworkPolicy; WordPress and MariaDB set no security context; WordPress, MariaDB and the bootstrap Job mount the default ServiceAccount token. A pod inside the cluster could reach WordPress directly and send its own `X-Forwarded-Proto` (`docs/network-policy.md:92`) | README, "Stand-out items attempted"; `docs/network-policy.md` |
+| Store namespace gaps | None beyond the Ingress; the storefront is public by design | No NetworkPolicy; WordPress and MariaDB set no security context; WordPress, MariaDB and the bootstrap Job mount the default ServiceAccount token. A pod inside the cluster could reach WordPress directly and send its own `X-Forwarded-Proto` (`docs/network-policy.md:94`, architecture.md:225) | README, "Stand-out items attempted"; `docs/network-policy.md` |
 | CSRF and sessions | `SameSite=Strict`, exact `Origin` check, httpOnly cookie, 12 hour limit and 2 hours idle, hash stored (decision 35) | The cookie is `Secure` only when the public origin is https (decision 35), so it is not `Secure` on the local http cluster | Decision 35 |
 | Database superuser | The database is reachable from the gateway pod only (`docs/network-policy.md`) | The application user is a PostgreSQL superuser; it runs migrations and normal queries (architecture.md:700) | The `gateway-checks` log on the VPS prints `the application user is a superuser: true` |
 | Data at rest | k3s secrets encryption is on (AES-CBC, hashes match, no key rotation yet) | The EBS root volume is not encrypted, so PostgreSQL and MariaDB data on disk are not encrypted by k3s | `k3s secrets-encrypt status` on the VPS, 20 Oct 2026 |
 | SSH exposure | Port 22 open from one home IP only; ports 6443 and 10250 closed | The address changes with the home network and then needs a security group edit | README, "Production-like setup (VPS)" |
 | Admin actions leave no audit row | Admin actions on users and keys are written to the pod log with ids only | The log is lost with the pod, and the admin API has no audit table of its own (architecture.md:657) | Known limitations |
-| Groq key | A Secret created by hand, mounted as a file, never logged or returned (architecture.md:554) | Egress allows any public IP on port 443, so a compromised gateway could send the key anywhere (`docs/network-policy.md:90`) | Decision 40; network-policy.md |
-| Cluster DNS and pod labels | `allow-dns` limited to kube-dns | DNS can carry data out; the policies trust pod labels, so who may create pods in the `gateway` namespace is part of the boundary (`docs/network-policy.md:93-94`, not drilled) | network-policy.md |
+| Groq key | A Secret created by hand, mounted as a file, never logged or returned (architecture.md:554) | Egress allows any public IP on port 443, so a compromised gateway could send the key anywhere (`docs/network-policy.md:92`) | Decision 40; network-policy.md |
+| Cluster DNS and pod labels | `allow-dns` limited to kube-dns | DNS can carry data out; the policies trust pod labels, so who may create pods in the `gateway` namespace is part of the boundary (`docs/network-policy.md:95-96`, not drilled) | network-policy.md |
 
 ## 4. Residual risks in priority order
 
