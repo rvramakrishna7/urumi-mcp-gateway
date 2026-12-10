@@ -318,6 +318,24 @@ describe('the confirmation of a write tool (no database needed)', () => {
     }
   });
 
+  test('a confirmation token runs its call once: the same token sent again runs nothing', async () => {
+    const token = issueConfirmToken(keyring, { userId: USER.userId, name: 'woo__create_product', args: ARGS });
+    const s = setup([answer('Created.')]);
+    await s.agent.runTurn(USER, [user('create a mug')], { token, name: 'woo__create_product', args: ARGS });
+    assert.equal(s.called.length, 1);
+    await assert.rejects(s.agent.runTurn(USER, [user('create a mug')], { token, name: 'woo__create_product', args: ARGS }), InvalidConfirmationError);
+    assert.equal(s.called.length, 1, 'a replayed token created a second product');
+  });
+
+  test('two requests with the same token at the same time run the call once', async () => {
+    const token = issueConfirmToken(keyring, { userId: USER.userId, name: 'woo__create_product', args: ARGS });
+    const s = setup([answer('Created.')]);
+    const confirm = { token, name: 'woo__create_product', args: ARGS };
+    const results = await Promise.allSettled([s.agent.runTurn(USER, [user('x')], confirm), s.agent.runTurn(USER, [user('x')], confirm)]);
+    assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+    assert.equal(s.called.length, 1);
+  });
+
   test('after a confirmed call the model may ask for another write: it waits for its own confirmation', async () => {
     const token = issueConfirmToken(keyring, { userId: USER.userId, name: 'woo__create_product', args: ARGS });
     const s = setup([asks(call('woo__update_order_status', { id: 1, status: 'completed' }, 'w2'))]);

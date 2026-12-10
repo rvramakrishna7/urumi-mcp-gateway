@@ -23,7 +23,7 @@ The numbers are those of "Other ways to stand out" in the assignment brief (not 
 | 6 Security hardening | partial | See below |
 | 7 Scaling | partial | A rate limit per user on the chat agent (decision 40, default 10 requests per minute) and a login throttle per email (decision 35). There is one gateway replica, and there is no rate limit on `/mcp`. |
 | 8 Observability | partial | The Servers screen shows why an upstream is unreachable, and every call has an audit row with its outcome. There are no metrics. |
-| 9 Upgrades and rollback | partial | `docs/system-design-and-tradeoffs.md`, section 6. A rollback across a migration and a rollback on the VPS were not tested. |
+| 9 Upgrades and rollback | partial | `docs/system-design-and-tradeoffs.md`, section 6. A rollback across a migration, and a rollback of the gateway or store chart, were not tested. A rollback of the mcp-servers chart was run on the VPS. |
 | 3, 4, 5 and the multi-store bonus | not attempted | |
 
 Item 6 in detail:
@@ -443,7 +443,7 @@ With `networkPolicy.enabled: true` (set in `charts/gateway/values-local.yaml`, `
 kubectl get networkpolicy -A
 ```
 
-The policies, the drills that prove them (with a positive control for each), the results of 17 October 2026 on the local k3d cluster, the commands to run them again and the known limitations are in [docs/network-policy.md](docs/network-policy.md).
+The policies, the drills that prove them (with a positive control for each), the results of 17 October 2026 on the local k3d cluster, the metadata drill of 18 October 2026 on the VPS, the commands to run them again and the known limitations are in [docs/network-policy.md](docs/network-policy.md).
 
 ## Production-like setup (VPS)
 

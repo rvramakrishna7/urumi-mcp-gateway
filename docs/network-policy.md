@@ -68,13 +68,13 @@ Milliseconds are from the probe, first run / second run.
 | P1b | gateway | postgres:5432 | allowed | connected 90 | n/a | PASS |
 | P1c | gateway | api.groq.com:443 | allowed | TLS handshake ok, TLSv1.3, 193 | n/a | PASS |
 
-**N4a is INVALID.** From the throwaway pod in the `default` namespace, which no policy selects, `169.254.169.254:80` also answers `ECONNREFUSED` (208 ms). On k3d the address refuses with or without a policy, so the result does not prove the policy. N4b tests the same `except` rule against a target that is alive (the node, in 172.16.0.0/12). Repeat N4a on the VPS, where the address may be a real metadata service.
+**N4a is INVALID.** From the throwaway pod in the `default` namespace, which no policy selects, `169.254.169.254:80` also answers `ECONNREFUSED` (208 ms). On k3d the address refuses with or without a policy, so the result does not prove the policy. N4b tests the same `except` rule against a target that is alive (the node, in 172.16.0.0/12). N4a was repeated on the VPS on 18 October 2026, where the address is the real EC2 metadata service: the gateway, woo-mcp, fx-mcp and fetch-mcp pods got `ECONNREFUSED` at once, and the WordPress pod (no policy) got HTTP 401 on an IMDSv1 GET and a timeout on the IMDSv2 token PUT. So the metadata block is proven on the VPS (`docs/threat-model.md`, section 3).
 
 ### What the results do and do not show
 
 - **Blocked means a fast `ECONNREFUSED` (a REJECT).** No attempt hit the 5 s timeout. Whether the refusal was a TCP RST or an ICMP port-unreachable was not inspected at packet level.
 - **The enforcement window on a new pod was not measured.** The first negative probe on each throwaway pod ran 29 s (default) and 49 s (store) after the pod was Ready, and it was blocked. Nothing was probed in the first 29 s.
-- **Not drilled:** a gateway call to a registered upstream outside `mcp-servers`, and enforcement on the VPS (`values-prod.yaml` enables the policies, but the drills ran only on the local k3d cluster).
+- **Not drilled:** a gateway call to a registered upstream outside `mcp-servers`, and the full table above on the VPS. On the VPS only the metadata drill (N4a) was run; the other rows ran on the local k3d cluster.
 
 ## Positive end-to-end checks (dashboard chat, after the policies)
 

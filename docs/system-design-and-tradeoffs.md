@@ -54,7 +54,7 @@ This note explains how the system is put together and why. It is a summary: ever
 **Our own Helm charts, three namespaces** (decision 1c).
 - Why: `store`, `mcp-servers` and `gateway` give NetworkPolicy a clean target, and each release upgrades and rolls back on its own. Cost: three install commands. Rejected: one chart in one namespace.
 
-**Three kinds of credential that never mix** (architecture.md, "Credential domains").
+**User credentials and upstream credentials never mix** (architecture.md, "Credential domains").
 - A user API key goes between an MCP client and the gateway and is stored as a SHA-256 hash (decision 4). A dashboard session is an httpOnly cookie (decision 3). An upstream credential goes between the gateway and one upstream and is encrypted at rest with AES-256-GCM (decision 30).
 - The gateway never forwards a user key upstream and never returns an upstream credential to a browser or an MCP client. Why: a browser or a client that is compromised must not yield the key to the store.
 
