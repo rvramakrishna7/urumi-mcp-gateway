@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { ROOT, read } from './helpers/files';
 
 const pkg = JSON.parse(read(join(ROOT, 'package.json'))) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
-const lock = JSON.parse(read(join(ROOT, 'package-lock.json'))) as { packages: Record<string, { dev?: boolean; hasInstallScript?: boolean }> };
+const lock = JSON.parse(read(join(ROOT, 'package-lock.json'))) as { packages: Record<string, { dev?: boolean; devOptional?: boolean; hasInstallScript?: boolean }> };
 
 describe('dependencies: a short list, exact versions, no UI kit', () => {
   test('every version is exact (no ^, ~ or range)', () => {
@@ -15,8 +15,10 @@ describe('dependencies: a short list, exact versions, no UI kit', () => {
   });
 
   test('the production tree is the four and their own dependencies, nothing else (8 packages)', () => {
+    // devOptional marks a dev package that a runtime package also lists as an optional peer
+    // (react-router 8.5 names @types/react as one). Types are never bundled, so it is not production.
     const production = Object.entries(lock.packages)
-      .filter(([path, entry]) => path !== '' && !entry.dev)
+      .filter(([path, entry]) => path !== '' && !entry.dev && !entry.devOptional)
       .map(([path]) => path.replace('node_modules/', ''))
       .sort();
     expect(production).toEqual(['@remix-run/route-pattern', '@tanstack/query-core', '@tanstack/react-query', 'cookie-es', 'react', 'react-dom', 'react-router', 'scheduler']);
