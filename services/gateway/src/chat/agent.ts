@@ -115,6 +115,11 @@ function toGroqTools(tools: ListedTool[]): GroqTool[] {
 }
 
 export function createAgent({ gateway, groq, keyring, logger, confirmTools, limits = DEFAULT_AGENT_LIMITS, now = Date.now }: AgentDeps): Agent {
+  // Confirmation tokens that already ran their call, with their expiry. A token is single use, so a resent request (a
+  // double click, a retry, a replay) cannot run the same write twice. The set lives in this process, which is enough for
+  // the one gateway replica; several replicas would need it in the database.
+  const usedTokens = new Map<string, number>();
+
   async function runTurn(identity: ChatIdentity, history: UserTurnMessage[], confirm?: { token: unknown; name: string; args: unknown }): Promise<TurnResult> {
     // via is fixed here. Nothing from the request decides it, and nothing from the request decides the user.
     const caller: Caller = { userId: identity.userId, email: identity.email, role: identity.role, via: 'chat' };
@@ -151,10 +156,14 @@ export function createAgent({ gateway, groq, keyring, logger, confirmTools, limi
         typeof confirm.name !== 'string' ||
         !requiresConfirmation(confirm.name, confirmTools) ||
         !isPlainObject(args) ||
-        !verifyConfirmToken(keyring, confirm.token, { userId: identity.userId, name: confirm.name, args }, startedAt)
+        !verifyConfirmToken(keyring, confirm.token, { userId: identity.userId, name: confirm.name, args }, startedAt) ||
+        usedTokens.has(confirm.token as string)
       ) {
         throw new InvalidConfirmationError();
       }
+      // Marked before the first await, so two requests with the same token cannot both get past the check.
+      for (const [used, expiresAtMs] of usedTokens) if (expiresAtMs < startedAt) usedTokens.delete(used);
+      usedTokens.set(confirm.token as string, Number((confirm.token as string).split('.')[0]));
       const text = await execute(confirm.name, args);
       const id = 'confirmed_call';
       messages.push({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: confirm.name, arguments: JSON.stringify(args) } }] });
